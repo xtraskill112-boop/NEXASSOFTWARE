@@ -351,34 +351,3 @@ export function applySnapshot(s: Shipment, snap: TrackSnapshot, now: Date): Ship
     updatedAt: now,
   });
 }
-
-/** Dashboard counters this shipment contributes. Summed across shards by the web app. */
-export function contributions(s: Shipment | null): Record<string, number> {
-  if (!s) return {};
-  const c: Record<string, number> = {
-    [`${s.kind}_total`]: 1,
-    [`${s.kind}_${s.statusGroup}`]: 1,
-  };
-  if (s.kind === "forward" && s.statusGroup !== "cancelled") {
-    if (s.paymentMode === "cod") {
-      c.cod_count = 1;
-      c.cod_amount = s.codAmount;
-      if (s.statusGroup === "delivered") c.cod_delivered_amount = s.codAmount;
-    } else {
-      c.prepaid_count = 1;
-      c.prepaid_value = s.productValue;
-    }
-  }
-  return c;
-}
-
-export function statsDelta(before: Shipment | null, after: Shipment | null): Record<string, number> {
-  const a = contributions(before);
-  const b = contributions(after);
-  const delta: Record<string, number> = {};
-  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
-    const d = Math.round(((b[key] ?? 0) - (a[key] ?? 0)) * 100) / 100;
-    if (d !== 0) delta[key] = d;
-  }
-  return delta;
-}

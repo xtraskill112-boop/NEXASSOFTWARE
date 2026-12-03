@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HttpsError } from "firebase-functions/https";
+import { ApiError } from "./errors";
 
 /** Shadowfax: 10-14 characters, digits with an optional leading + (CustomerDetails.contact). */
 const phone = z
@@ -253,9 +253,9 @@ export const labelSchema = z.object({
   fileType: z.enum(["pdf", "prn"]).default("pdf"),
 });
 
+/** The app sends bulk files in small batches (Cloudflare's free plan allows 50 outgoing calls per request). */
 export const bulkSchema = z.object({
-  fileName: optText(200),
-  orders: z.array(z.unknown()).min(1, "The file has no rows").max(500, "At most 500 rows per upload"),
+  orders: z.array(z.unknown()).min(1, "No rows").max(20, "At most 20 orders per batch"),
 });
 
 /**
@@ -278,7 +278,7 @@ export function stripNulls(value: unknown): unknown {
 export function parseInput<S extends z.ZodType>(schema: S, data: unknown): z.output<S> {
   const result = schema.safeParse(stripNulls(data));
   if (!result.success) {
-    throw new HttpsError("invalid-argument", describeIssues(result.error), { issues: issueList(result.error) });
+    throw new ApiError("invalid-argument", describeIssues(result.error), { issues: issueList(result.error) });
   }
   return result.data;
 }

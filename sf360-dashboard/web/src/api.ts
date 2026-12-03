@@ -1,13 +1,62 @@
-import { httpsCallable } from "firebase/functions";
-import { FirebaseError } from "firebase/app";
-import { functions } from "./firebase";
-import type { AppInfo } from "./types";
+import { auth } from "./firebase";
+import type { AppInfo, AppSettings, SavedAddress, Shipment, StatusGroup } from "./types";
 
-function call<Req, Res>(name: string, timeout = 70_000) {
+const API_BASE = (import.meta.env.VITE_API_BASE ?? "").replace(/\/$/, "");
+
+/** Error returned by the SF360 API: { error: { code, message, issues? } }. */
+export class ApiCallError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly issues: { path: string; message: string }[] = [],
+  ) {
+    super(message);
+    this.name = "ApiCallError";
+  }
+}
+
+/** Listeners refresh their data after any change made from this app. */
+type Listener = () => void;
+const listeners = new Set<Listener>();
+export function onDataChanged(l: Listener): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+export function notifyDataChanged() {
+  for (const l of listeners) l();
+}
+
+async function post<Res>(name: string, data: unknown, timeoutMs: number): Promise<Res> {
+  const user = auth.currentUser;
+  if (!user) throw new ApiCallError("unauthenticated", "Please log in first.");
+  const token = await user.getIdToken();
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/${name}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(data ?? {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    const timedOut = err instanceof DOMException && err.name === "TimeoutError";
+    throw new ApiCallError(
+      timedOut ? "deadline-exceeded" : "unavailable",
+      timedOut ? "This is taking too long. Check the list in a minute — it may still have gone through." : "Could not reach the server. Check your internet connection.",
+    );
+  }
+  const body = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string; issues?: { path: string; message: string }[] } };
+  if (!res.ok || body.error) {
+    throw new ApiCallError(body.error?.code ?? String(res.status), body.error?.message ?? `Server error (${res.status})`, body.error?.issues ?? []);
+  }
+  return body as Res;
+}
+
+function call<Req, Res>(name: string, timeout = 70_000, mutates = false) {
   return async (data: Req): Promise<Res> => {
-    const fn = httpsCallable<Req, Res>(functions, name, { timeout });
-    const res = await fn(data);
-    return res.data;
+    const result = await post<Res>(name, data, timeout);
+    if (mutates) notifyDataChanged();
+    return result;
   };
 }
 
@@ -84,8 +133,29 @@ export interface RateQuote {
 
 type Msg = { ok: boolean; message: string };
 
+export interface ListParams {
+  kind: "forward" | "reverse";
+  groups?: StatusGroup[];
+  search?: string;
+  from?: string;
+  to?: string;
+  pickupDate?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface BulkRowResult {
+  ok: boolean;
+  clientOrderId: string | null;
+  awb: string | null;
+  message: string;
+}
+
 export const api = {
   appInfo: call<Record<string, never>, AppInfo>("appInfo"),
+  stats: call<Record<string, never>, Record<string, number>>("stats"),
+  listShipments: call<ListParams, { items: Shipment[] }>("listShipments"),
+  getShipment: call<{ awb: string }, { shipment: Shipment | null }>("getShipment"),
   checkServiceability: call<
     {
       kind: "forward" | "reverse";
@@ -98,13 +168,11 @@ export const api = {
     ServiceabilityResult
   >("checkServiceability"),
   getRate: call<{ originPincode: string | number; destinationPincode: string | number; service: "forward" | "reverse" | "reverse_qc"; weightKg?: number | string }, RateQuote>("getRate"),
-  createShipment: call<ForwardOrderPayload, BookResult>("createShipment"),
-  createReturn: call<ReverseOrderPayload, { ok: true; awb: string } | { ok: false; errors: string[] }>("createReturn"),
-  bulkCreateShipments: call<{ jobId: string; fileName?: string; orders: ForwardOrderPayload[] }, { jobId: string; total: number; succeeded: number; failed: number }>(
-    "bulkCreateShipments",
-    560_000,
-  ),
-  refreshShipment: call<{ awb: string }, { ok: boolean; status?: string; message?: string }>("refreshShipment"),
+  createShipment: call<ForwardOrderPayload, BookResult>("createShipment", 70_000, true),
+  createReturn: call<ReverseOrderPayload, { ok: true; awb: string } | { ok: false; errors: string[] }>("createReturn", 70_000, true),
+  /** Up to 20 orders per call; the bulk page sends a file batch by batch. */
+  bulkCreate: call<{ orders: ForwardOrderPayload[] }, { results: BulkRowResult[]; stopped: string | null }>("bulkCreate", 120_000, true),
+  refreshShipment: call<{ awb: string }, { ok: boolean; status?: string; message?: string }>("refreshShipment", 70_000, true),
   updateShipment: call<
     {
       awb: string;
@@ -114,30 +182,34 @@ export const api = {
       order?: { codAmount?: number | string; ewayBillNumber?: string; invoiceNumber?: string; actualWeightKg?: number | string };
     },
     Msg
-  >("updateShipment"),
-  ndrAction: call<{ awb: string; action: "reopen_ndr" | "rts" | "rto"; delivery?: { contact?: string; address?: string; pincode?: string | number } }, Msg>("ndrAction"),
-  cancelShipment: call<{ awb: string; remarks: string }, Msg & { queued?: boolean }>("cancelShipment"),
-  getLabel: call<{ awb: string; fileType: "pdf" | "prn" }, { ok: true; url: string; cached: boolean } | { ok: false; message: string }>("getLabel"),
-  getPod: call<{ awb: string }, { ok: true; pod: Record<string, unknown> | null } | { ok: false; message: string }>("getPod"),
+  >("updateShipment", 70_000, true),
+  ndrAction: call<{ awb: string; action: "reopen_ndr" | "rts" | "rto"; delivery?: { contact?: string; address?: string; pincode?: string | number } }, Msg>(
+    "ndrAction",
+    70_000,
+    true,
+  ),
+  cancelShipment: call<{ awb: string; remarks: string }, Msg & { queued?: boolean }>("cancelShipment", 70_000, true),
+  getLabel: call<{ awb: string; fileType: "pdf" | "prn" }, { ok: true; url: string; cached: boolean } | { ok: false; message: string }>("getLabel", 70_000, true),
+  getPod: call<{ awb: string }, { ok: true; pod: Record<string, unknown> | null } | { ok: false; message: string }>("getPod", 70_000, true),
+  getSettings: call<Record<string, never>, AppSettings>("getSettings"),
+  saveSettings: call<AppSettings, AppSettings>("saveSettings", 30_000, true),
+  listAddresses: call<Record<string, never>, { items: SavedAddress[] }>("listAddresses"),
+  saveAddress: call<Partial<SavedAddress> & { label: string; address1: string; city: string; pincode: number }, { id: string }>("saveAddress", 30_000, true),
+  deleteAddress: call<{ id: string }, { ok: true }>("deleteAddress", 30_000, true),
+  webhookLog: call<Record<string, never>, { items: { id: number; awb: string | null; statusId: string | null; matched: boolean; receivedAt: string }[] }>("webhookLog"),
   getWebhookInfo: call<Record<string, never>, { headerName: string; headerValue: string; path: string }>("getWebhookInfo"),
-  recountStats: call<Record<string, never>, { shipments: number }>("recountStats", 310_000),
 };
 
-/** Readable message for any callable error. */
+/** Where Shadowfax should send status callbacks. */
+export const WEBHOOK_URL = `${API_BASE}/api/shadowfax-webhook`;
+
+/** Readable message for any API error. */
 export function errorMessage(err: unknown): string {
-  if (err instanceof FirebaseError) {
-    if (err.code === "functions/deadline-exceeded") return "This is taking too long. Check the list in a minute — it may still have gone through.";
-    if (err.code === "functions/unavailable" && !err.message) return "Could not reach the server. Check your internet connection.";
-    return err.message || err.code;
-  }
+  if (err instanceof ApiCallError) return err.message || err.code;
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Field-level problems returned by the server's validation (details.issues). */
+/** Field-level problems returned by the server's validation. */
 export function errorIssues(err: unknown): { path: string; message: string }[] {
-  if (err instanceof FirebaseError) {
-    const details = (err as FirebaseError & { details?: { issues?: { path: string; message: string }[] } }).details;
-    if (details?.issues) return details.issues;
-  }
-  return [];
+  return err instanceof ApiCallError ? err.issues : [];
 }

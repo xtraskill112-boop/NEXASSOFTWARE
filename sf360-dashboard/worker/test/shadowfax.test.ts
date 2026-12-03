@@ -1,14 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-// The params module reads values from the environment at runtime; give the tests fixed values.
-vi.mock("firebase-functions/params", () => ({
-  defineSecret: (name: string) => ({ name, value: () => (name === "SF_WEBHOOK_KEY" ? "hook-key" : "test-token") }),
-  defineString: (name: string, opts?: { default?: string }) => ({
-    name,
-    value: () => (name === "ALLOWED_EMAILS" ? "owner@example.com" : (opts?.default ?? "")),
-  }),
-}));
-
 import { parseAllowedEmails } from "../src/auth";
 import {
   buildForwardOrderBody,
@@ -23,7 +14,7 @@ import { buildReverseOrderBody, normalizeReverseTracking, parseReverseCreate } f
 import { evaluateLeg, legsFor, tiersFromResponse } from "../src/shadowfax/serviceability";
 import { groupFor, isActiveStatus, reverseCodeFromDisplay } from "../src/shadowfax/status";
 import { parseShadowfaxTime, parseWebhook } from "../src/shadowfax/webhook-parse";
-import { mergeEvents, normalizeSearch, searchTokens, shipmentFromForward, statsDelta, applySnapshot } from "../src/model";
+import { mergeEvents, normalizeSearch, searchTokens, shipmentFromForward, applySnapshot } from "../src/model";
 import { forwardOrderSchema, reverseOrderSchema, stripNulls } from "../src/validation";
 import { extractKey, keysMatch } from "../src/webhook";
 
@@ -286,8 +277,8 @@ describe("webhooks", () => {
   });
 
   it("checks the shared key in constant time", () => {
-    expect(extractKey({ authorization: "Token hook-key" })).toBe("hook-key");
-    expect(extractKey({ "x-sf360-key": "abc" })).toBe("abc");
+    expect(extractKey(new Headers({ authorization: "Token hook-key" }))).toBe("hook-key");
+    expect(extractKey(new Headers({ "x-sf360-key": "abc" }))).toBe("abc");
     expect(keysMatch("hook-key", "hook-key")).toBe(true);
     expect(keysMatch("hook-kex", "hook-key")).toBe(false);
     expect(keysMatch(null, "hook-key")).toBe(false);
@@ -311,10 +302,10 @@ describe("model", () => {
     expect(normalizeSearch("Rahul")).toBe("rahul");
   });
 
-  it("moves dashboard counters by the difference only", () => {
+  it("marks a delivered shipment as closed", () => {
     const now = new Date("2026-11-26T10:00:00Z");
     const s = shipmentFromForward(forwardOrderSchema.parse(order), "SF1", {}, { env: "staging", now, by: "owner@example.com", source: "app" });
-    expect(statsDelta(null, s)).toEqual({ forward_total: 1, forward_booked: 1, cod_count: 1, cod_amount: 1299 });
+    expect(s.statusGroup).toBe("booked");
     const delivered = applySnapshot(
       s,
       {
@@ -336,7 +327,6 @@ describe("model", () => {
     );
     expect(delivered.statusGroup).toBe("delivered");
     expect(delivered.isActive).toBe(false);
-    expect(statsDelta(s, delivered)).toEqual({ forward_booked: -1, forward_delivered: 1, cod_delivered_amount: 1299 });
   });
 });
 

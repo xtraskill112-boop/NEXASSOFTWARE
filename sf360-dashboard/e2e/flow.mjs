@@ -11,7 +11,7 @@ const { chromium, devices } = require("playwright");
 
 const APP = "http://127.0.0.1:4173";
 const AUTH = "http://127.0.0.1:9099";
-const FN = "http://127.0.0.1:5001/demo-sf360/asia-south1";
+const API = "http://127.0.0.1:8787";
 const MOCK = "http://127.0.0.1:4010";
 const SHOTS = process.env.SHOTS_DIR ?? "/tmp/sf360-shots";
 mkdirSync(SHOTS, { recursive: true });
@@ -91,7 +91,7 @@ try {
     await page.getByText("TEST MODE").waitFor();
   });
 
-  await step("save a pickup address and booking defaults (Firestore rules allow the owner)", async () => {
+  await step("save a pickup address and booking defaults", async () => {
     await page.getByRole("link", { name: "Settings" }).first().click();
     await page.getByRole("button", { name: "Add address" }).click();
     const dlg = page.locator("dialog[open]");
@@ -102,8 +102,6 @@ try {
     await field(section(page, "Booking defaults"), "Default pickup address").selectOption({ label: "Main warehouse" });
     await page.getByRole("button", { name: "Save defaults" }).click();
     await page.getByText("Settings saved").waitFor();
-    const doc = await (await fetch("http://127.0.0.1:8080/v1/projects/demo-sf360/databases/sf360/documents/settings/app", { headers: { Authorization: "Bearer owner" } })).json();
-    if (!doc.fields?.defaultPickupId?.stringValue) throw new Error(`default pickup not saved: ${JSON.stringify(doc.fields)}`);
   });
 
   await step("new shipment: pincode check first, then book (COD)", async () => {
@@ -132,12 +130,12 @@ try {
   });
 
   await step("webhook: wrong key is rejected (401)", async () => {
-    const r = await fetch(`${FN}/shadowfaxWebhook`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Token nope" }, body: "{}" });
+    const r = await fetch(`${API}/api/shadowfax-webhook`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Token nope" }, body: "{}" });
     if (r.status !== 401) throw new Error(`expected 401, got ${r.status}`);
   });
 
   await step("webhook: Out For Delivery shows up live on the order page", async () => {
-    const r = await fetch(`${FN}/shadowfaxWebhook`, {
+    const r = await fetch(`${API}/api/shadowfax-webhook`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Token test-webhook-key" },
       body: JSON.stringify({
@@ -155,8 +153,8 @@ try {
       }),
     });
     if (r.status !== 200) throw new Error(`webhook status ${r.status}`);
-    await page.getByText("Out for delivery", { exact: true }).first().waitFor({ timeout: 15000 });
-    await page.getByText("Rider: Ravi").waitFor();
+    await page.getByText("Out for delivery", { exact: true }).first().waitFor({ timeout: 30000 });
+    await page.getByText("Rider: Ravi").waitFor({ timeout: 30000 });
     await page.screenshot({ path: join(SHOTS, "03-order-detail-desktop.png"), fullPage: true });
   });
 
@@ -189,6 +187,18 @@ try {
     await page.getByText(/Phone must be 10-14 digits/).waitFor();
     await page.getByText(/not serviceble/).waitFor();
     await page.screenshot({ path: join(SHOTS, "04-bulk-desktop.png"), fullPage: true });
+  });
+
+  await step("2-hourly backup sync (cron) picks up a status no webhook reported", async () => {
+    // The second booked row (BULK-4); BULK-1 stays before pickup for the label test.
+    const text = await page.getByText(/Booked · SF\d+TST/).nth(1).textContent();
+    const awb = /SF\d+TST/.exec(text ?? "")?.[0];
+    if (!awb) throw new Error("no booked AWB found in bulk results");
+    await fetch(`${MOCK}/__test/advance`, { method: "POST", body: JSON.stringify({ awb, status_id: "ofd", status: "Out For Delivery" }) });
+    const cron = await fetch(`${API}/__scheduled?cron=17+*/2+*+*+*`);
+    if (!cron.ok) throw new Error(`cron trigger failed: ${cron.status}`);
+    await page.goto(`${APP}/orders/${awb}`);
+    await page.getByText("Out for delivery", { exact: true }).first().waitFor({ timeout: 30000 });
   });
 
   await step("orders: search by name and by phone", async () => {
@@ -283,16 +293,16 @@ try {
     const p = await c.newPage();
     await login(p, "stranger@example.com", "Stranger-pass-123");
     await p.getByText("This account cannot use the dashboard.").waitFor({ timeout: 30000 });
-    // Firestore rules also refuse direct reads for this account.
-    const denied = await p.evaluate(async () => {
-      try {
-        const r = await fetch("http://127.0.0.1:8080/v1/projects/demo-sf360/databases/sf360/documents/shipments");
-        return r.status;
-      } catch {
-        return -1;
-      }
-    });
-    if (denied === 200) throw new Error("unauthenticated read was allowed");
+    // The API refuses this account's token, and refuses calls with no token at all.
+    const tokenStatus = await p.evaluate(async (api) => {
+      const keys = Object.keys(localStorage).filter((k) => k.startsWith("firebase:authUser"));
+      const user = keys.length ? JSON.parse(localStorage.getItem(keys[0]) ?? "{}") : null;
+      const token = user?.stsTokenManager?.accessToken;
+      const r = await fetch(`${api}/api/listShipments`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ kind: "forward" }) });
+      const anon = await fetch(`${api}/api/listShipments`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      return [r.status, anon.status];
+    }, API);
+    if (tokenStatus[0] !== 403 || tokenStatus[1] !== 401) throw new Error(`expected 403/401, got ${tokenStatus.join("/")}`);
     await c.close();
   });
 

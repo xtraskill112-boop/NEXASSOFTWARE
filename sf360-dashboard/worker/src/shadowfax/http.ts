@@ -1,5 +1,10 @@
-import * as logger from "firebase-functions/logger";
-import { BASE_URLS, SHADOWFAX_API_TOKEN, type SfEnv } from "../config";
+import { BASE_URLS, type SfEnv } from "../config";
+
+/** Set once per request / cron run from the Worker's secrets (see src/index.ts). */
+let config: { token: string; baseOverride?: string } = { token: "" };
+export function configureShadowfax(c: { token: string; baseOverride?: string }) {
+  config = c;
+}
 
 export type SfErrorKind = "auth" | "forbidden" | "throttled" | "server" | "network" | "bad_response";
 
@@ -49,12 +54,9 @@ function authHeader(raw: string): string {
   return `Token ${token}`;
 }
 
-/**
- * Local end-to-end tests point the emulator at a fake Shadowfax server (e2e/mock-shadowfax.mjs).
- * FUNCTIONS_EMULATOR is only ever "true" inside the Firebase emulator, never in a deployed function.
- */
+/** Local end-to-end tests point the Worker at a fake Shadowfax server (e2e/mock-shadowfax.mjs). */
 function baseUrl(env: SfEnv): string {
-  const mock = process.env.FUNCTIONS_EMULATOR === "true" ? process.env.SF360_MOCK_SHADOWFAX_URL : undefined;
+  const mock = config.baseOverride;
   return mock && /^http:\/\/127\.0\.0\.1:\d+$/.test(mock) ? mock : BASE_URLS[env];
 }
 
@@ -82,7 +84,7 @@ function backoffMs(attempt: number, throttled: boolean): number {
 export async function sfRequest<T = unknown>(req: SfRequest): Promise<SfResponse<T>> {
   const fetchImpl = req.fetchImpl ?? fetch;
   const sleep = req.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const token = req.token ?? SHADOWFAX_API_TOKEN.value();
+  const token = req.token ?? config.token;
   if (!token || !token.trim()) {
     throw new ShadowfaxError("Shadowfax API token is not configured.", "auth", 0);
   }
@@ -159,7 +161,7 @@ export async function sfRequest<T = unknown>(req: SfRequest): Promise<SfResponse
       );
     }
     if (data === undefined && text.length) {
-      logger.warn("Shadowfax returned a non-JSON response", { path: req.path, status: res.status });
+      console.warn("Shadowfax returned a non-JSON response", { path: req.path, status: res.status });
       throw new ShadowfaxError(`Unexpected response from Shadowfax (${res.status}).`, "bad_response", res.status);
     }
     return { status: res.status, data: data as T };

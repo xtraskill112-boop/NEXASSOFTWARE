@@ -1,22 +1,12 @@
 import { initializeApp, type FirebaseApp, type FirebaseOptions } from "firebase/app";
 import { browserLocalPersistence, connectAuthEmulator, getAuth, setPersistence, type Auth } from "firebase/auth";
-import {
-  connectFirestoreEmulator,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-  type Firestore,
-} from "firebase/firestore";
-import { connectFunctionsEmulator, getFunctions, type Functions } from "firebase/functions";
 
-export const REGION = "asia-south1";
-/** SF360 has its own Firestore database (see functions/src/config.ts). */
-export const DATABASE_ID = "sf360";
-
+/**
+ * Firebase is only used for login (Authentication, free Spark plan) and hosting the site.
+ * Everything else goes through the SF360 API (a Cloudflare Worker) — see api.ts.
+ */
 let app: FirebaseApp;
 export let auth: Auth;
-export let db: Firestore;
-export let functions: Functions;
 
 /**
  * Local dev reads VITE_FIREBASE_* from web/.env.local.
@@ -30,8 +20,6 @@ async function loadConfig(): Promise<FirebaseOptions> {
       authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
       projectId: env.VITE_FIREBASE_PROJECT_ID,
       appId: env.VITE_FIREBASE_APP_ID,
-      storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
-      messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
     };
   }
   const res = await fetch("/__/firebase/init.json");
@@ -40,20 +28,13 @@ async function loadConfig(): Promise<FirebaseOptions> {
 }
 
 export async function initFirebase(): Promise<void> {
+  if (!import.meta.env.VITE_API_BASE) throw new Error("VITE_API_BASE (the SF360 API address) is not set in this build.");
   const config = await loadConfig();
   app = initializeApp(config);
   auth = getAuth(app);
-  db = initializeFirestore(
-    app,
-    { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) },
-    DATABASE_ID,
-  );
-  functions = getFunctions(app, REGION);
   // Only for local end-to-end tests (e2e/run.sh); never set for a real deploy. Must run before any auth call.
   if (import.meta.env.VITE_USE_EMULATORS === "true") {
     connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
-    connectFirestoreEmulator(db, "127.0.0.1", 8080);
-    connectFunctionsEmulator(functions, "127.0.0.1", 5001);
   }
   await setPersistence(auth, browserLocalPersistence);
 }

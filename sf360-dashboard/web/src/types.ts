@@ -1,4 +1,5 @@
-import type { Timestamp } from "firebase/firestore";
+/** Dates arrive from the API as ISO strings. */
+type Timestamp = string;
 
 export type Kind = "forward" | "reverse";
 export type StatusGroup =
@@ -104,17 +105,4 @@ export interface AppInfo {
   email: string;
   env: "staging" | "production";
   panelUrl: string;
-  region: string;
-}
-
-export interface BulkJob {
-  status: "running" | "done";
-  env: string;
-  fileName: string | null;
-  total: number;
-  done: number;
-  succeeded: number;
-  failed: number;
-  stopReason?: string | null;
-  rows: { row: number; ok: boolean; clientOrderId: string | null; awb: string | null; message: string }[];
 }

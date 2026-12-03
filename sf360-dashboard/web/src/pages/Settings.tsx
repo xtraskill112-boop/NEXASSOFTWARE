@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
-import { addDoc, collection, deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { Copy, Eye, Pencil, Plus, Trash2 } from "lucide-react";
-import { db } from "../firebase";
 import { useAppInfo } from "../auth";
-import { api, errorMessage } from "../api";
+import { WEBHOOK_URL, api, errorMessage } from "../api";
 import { useAddresses, useRecentWebhooks, useSettings } from "../hooks/data";
 import { AddressFields, draftFromSaved, emptyDraft, type AddressDraft } from "../components/AddressFields";
 import { Alert, Button, Card, Modal, PageHeader, PanelLink, Segmented, Select, Spinner, TextInput } from "../components/ui";
@@ -25,15 +23,14 @@ function AddressEditor({ initial, onClose }: { initial: SavedAddress | null; onC
       return setError("Label, address, city and a valid 6-digit pincode are required.");
     }
     if (draft.contact && !/^\+?[0-9]{10,13}$/.test(draft.contact.replace(/[\s()-]/g, ""))) return setError("Phone must be 10-14 digits.");
-    const data: Record<string, unknown> = { label: label.trim(), address1: draft.address1.trim(), city: draft.city.trim(), pincode: pin, updatedAt: serverTimestamp() };
+    const data: Record<string, unknown> = { label: label.trim(), address1: draft.address1.trim(), city: draft.city.trim(), pincode: pin };
     for (const k of ["name", "contact", "alternateContact", "address2", "state", "email", "uniqueCode"] as const) {
       const v = draft[k].trim();
-      data[k] = v ? (k === "contact" || k === "alternateContact" ? v.replace(/[\s()-]/g, "") : v) : null;
+      if (v) data[k] = k === "contact" || k === "alternateContact" ? v.replace(/[\s()-]/g, "") : v;
     }
     setBusy(true);
     try {
-      if (initial) await setDoc(doc(db, "addresses", initial.id), data);
-      else await addDoc(collection(db, "addresses"), data);
+      await api.saveAddress({ ...(data as { label: string; address1: string; city: string; pincode: number }), id: initial?.id });
       toast("good", "Address saved");
       onClose();
     } catch (err) {
@@ -68,10 +65,10 @@ function AddressEditor({ initial, onClose }: { initial: SavedAddress | null; onC
 
 function WebhookCard() {
   const toast = useToast();
-  const recent = useRecentWebhooks(5);
+  const recent = useRecentWebhooks();
   const [header, setHeader] = useState<{ headerName: string; headerValue: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const url = `${window.location.origin}/api/shadowfax-webhook`;
+  const url = WEBHOOK_URL;
   const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => toast("good", "Copied"));
   return (
     <Card title="Live status updates (webhook)">
@@ -142,7 +139,6 @@ export function SettingsPage() {
   const [slotsText, setSlotsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<SavedAddress | null | "new">(null);
-  const [recounting, setRecounting] = useState(false);
 
   useEffect(() => {
     if (!loading) {
@@ -160,7 +156,7 @@ export function SettingsPage() {
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 10);
-      await setDoc(doc(db, "settings", "app"), {
+      await api.saveSettings({
         supplyChain: draft.supplyChain,
         defaultOrderType: draft.defaultOrderType,
         defaultReturnType: draft.defaultReturnType,
@@ -168,7 +164,6 @@ export function SettingsPage() {
         defaultReturnId: draft.defaultReturnId || null,
         pickupSlots: slots,
         sellerGstin: draft.sellerGstin?.trim() || null,
-        updatedAt: serverTimestamp(),
       });
       toast("good", "Settings saved");
     } catch (err) {
@@ -188,7 +183,7 @@ export function SettingsPage() {
           <b className={info.env === "production" ? "text-good" : "text-warn"}>{info.env === "production" ? "Production (live orders)" : "Staging (test orders)"}</b>
         </p>
         <p className="mt-1 text-sm text-ink-3">
-          The API key lives only in Firebase Secret Manager. To change the key or switch to production, follow the README (“Shadowfax key badalna”).
+          The API key is stored only as an encrypted secret on the SF360 server. To change the key or switch to production, follow the README (“Shadowfax key badalna”).
         </p>
       </Card>
 
@@ -214,7 +209,7 @@ export function SettingsPage() {
                     onClick={async () => {
                       if (!window.confirm(`Delete “${a.label}”?`)) return;
                       try {
-                        await deleteDoc(doc(db, "addresses", a.id));
+                        await api.deleteAddress({ id: a.id });
                       } catch (err) {
                         toast("critical", errorMessage(err));
                       }
@@ -291,25 +286,6 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card title="Maintenance">
-        <p className="mb-3 text-sm text-ink-3">If dashboard numbers ever look wrong, rebuild them from the shipments.</p>
-        <Button
-          loading={recounting}
-          onClick={async () => {
-            setRecounting(true);
-            try {
-              const r = await api.recountStats({});
-              toast("good", `Recounted ${r.shipments} shipments`);
-            } catch (err) {
-              toast("critical", errorMessage(err));
-            } finally {
-              setRecounting(false);
-            }
-          }}
-        >
-          Recount dashboard
-        </Button>
-      </Card>
 
       {editing && <AddressEditor initial={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
     </div>

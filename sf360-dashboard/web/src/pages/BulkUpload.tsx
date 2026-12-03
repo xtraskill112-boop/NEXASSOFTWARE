@@ -1,12 +1,10 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
-import { collection, doc } from "firebase/firestore";
 import Papa from "papaparse";
 import { readSheet } from "read-excel-file/browser";
 import { Download, FileUp, Play } from "lucide-react";
-import { db } from "../firebase";
-import { api, errorMessage } from "../api";
-import { useAddresses, useBulkJob, useSettings } from "../hooks/data";
+import { api, errorMessage, type BulkRowResult } from "../api";
+import { useAddresses, useSettings } from "../hooks/data";
 import { BULK_COLUMNS, buildBulkOrders, downloadText, missingColumns, rowsFromTable, templateCsv, toCsv, type BulkOrder, type RawRow } from "../lib/csv";
 import { Alert, Button, Card, Empty, PageHeader, Segmented, Select } from "../components/ui";
 import { todayIST } from "../lib/format";
@@ -32,11 +30,11 @@ export function BulkUploadPage() {
   const [fileName, setFileName] = useState("");
   const [rows, setRows] = useState<RawRow[]>([]);
   const [parseError, setParseError] = useState<string | null>(null);
-  const [jobId, setJobId] = useState<string | null>(null);
+  type Row = BulkRowResult & { row: number };
+  const [job, setJob] = useState<{ total: number; done: number; rows: Row[]; stopReason: string | null; status: "running" | "done" } | null>(null);
   const [sentOrders, setSentOrders] = useState<BulkOrder[]>([]);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
-  const job = useBulkJob(jobId);
 
   const type = orderType ?? settings.defaultOrderType;
   const rtype = returnType ?? settings.defaultReturnType;
@@ -51,7 +49,7 @@ export function BulkUploadPage() {
   const onFile = async (file: File | undefined) => {
     setParseError(null);
     setRows([]);
-    setJobId(null);
+    setJob(null);
     if (!file) return;
     setFileName(file.name);
     try {
@@ -63,20 +61,40 @@ export function BulkUploadPage() {
     }
   };
 
+  /** Sends the file 20 orders at a time (Cloudflare free plan: 50 outgoing calls per request) and shows each row's result. */
   const start = async () => {
     if (!orders.length) return;
-    const id = doc(collection(db, "bulkJobs")).id;
+    const total = orders.length;
+    const all: Row[] = [];
+    let stopReason: string | null = null;
     setSentOrders(orders);
-    setJobId(id);
     setRunning(true);
     setRunError(null);
-    try {
-      await api.bulkCreateShipments({ jobId: id, fileName, orders: orders.map((o) => o.payload) });
-    } catch (err) {
-      setRunError(errorMessage(err));
-    } finally {
-      setRunning(false);
+    setJob({ total, done: 0, rows: [], stopReason: null, status: "running" });
+    for (let i = 0; i < total; i += 20) {
+      const batch = orders.slice(i, i + 20);
+      if (stopReason) {
+        batch.forEach((o, j) => all.push({ row: i + j + 1, ok: false, clientOrderId: o.payload.clientOrderId || null, awb: null, message: `Not sent: ${stopReason}` }));
+      } else {
+        try {
+          const r = await api.bulkCreate({ orders: batch.map((o) => o.payload) });
+          r.results.forEach((res, j) => all.push({ ...res, row: i + j + 1 }));
+          // Rows the server did not get to because it stopped (throttling / key problem).
+          for (let j = r.results.length; j < batch.length; j++) {
+            all.push({ row: i + j + 1, ok: false, clientOrderId: batch[j].payload.clientOrderId || null, awb: null, message: `Not sent: ${r.stopped ?? "stopped"}` });
+          }
+          if (r.stopped) stopReason = r.stopped;
+        } catch (err) {
+          const msg = errorMessage(err);
+          batch.forEach((o, j) => all.push({ row: i + j + 1, ok: false, clientOrderId: o.payload.clientOrderId || null, awb: null, message: msg }));
+          stopReason = msg;
+        }
+      }
+      setJob({ total, done: all.length, rows: [...all], stopReason, status: "running" });
     }
+    setJob({ total, done: all.length, rows: all, stopReason, status: "done" });
+    if (stopReason) setRunError(`Stopped early: ${stopReason}`);
+    setRunning(false);
   };
 
   const report = () => {
@@ -97,6 +115,8 @@ export function BulkUploadPage() {
   };
 
   const pct = job && job.total ? Math.round((job.done / job.total) * 100) : 0;
+  const succeeded = job?.rows.filter((r) => r.ok).length ?? 0;
+  const failed = job?.rows.filter((r) => !r.ok).length ?? 0;
 
   return (
     <div className="space-y-4">
@@ -201,7 +221,7 @@ export function BulkUploadPage() {
             <div>
               <div className="mb-1 flex justify-between text-sm">
                 <span>
-                  {job.done} / {job.total} processed · <span className="text-good">{job.succeeded} booked</span> · <span className="text-critical">{job.failed} failed</span>
+                  {job.done} / {job.total} processed · <span className="text-good">{succeeded} booked</span> · <span className="text-critical">{failed} failed</span>
                 </span>
                 <span className="tabular">{pct}%</span>
               </div>
@@ -209,12 +229,11 @@ export function BulkUploadPage() {
                 <div className="h-full rounded bg-brand transition-all" style={{ width: `${pct}%` }} />
               </div>
             </div>
-            {job.stopReason && <Alert tone="warn">Stopped early: {job.stopReason}</Alert>}
             <div className="flex flex-wrap gap-2">
               <Button icon={<Download className="size-4" />} onClick={report} disabled={!job.rows.length}>
                 Download report
               </Button>
-              {job.failed > 0 && job.status === "done" && (
+              {failed > 0 && job.status === "done" && (
                 <Button icon={<Download className="size-4" />} onClick={failedRowsCsv}>
                   Download failed rows
                 </Button>

@@ -1,10 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { collection, getDocs, query } from "firebase/firestore";
 import { Download, RefreshCw, Search } from "lucide-react";
-import { db } from "../firebase";
-import { useAppInfo } from "../auth";
-import { matchesFilter, shipmentConstraints, useShipments, type ShipmentFilter } from "../hooks/data";
+import { toParams, useShipments, type ShipmentFilter } from "../hooks/data";
 import { api, errorMessage } from "../api";
 import { downloadText, shipmentsCsv } from "../lib/csv";
 import { DASHBOARD_GROUPS, groupLabel } from "../lib/status";
@@ -15,7 +12,6 @@ import { useToast } from "../components/Toast";
 import type { Kind, Shipment, StatusGroup } from "../types";
 
 export function OrdersPage({ kind = "forward" }: { kind?: Kind }) {
-  const { env } = useAppInfo();
   const toast = useToast();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -47,8 +43,12 @@ export function OrdersPage({ kind = "forward" }: { kind?: Kind }) {
   const exportCsv = async () => {
     setExporting(true);
     try {
-      const snap = await getDocs(query(collection(db, "shipments"), ...shipmentConstraints(env, filter, 5000)));
-      const items = snap.docs.map((d) => d.data() as Shipment).filter((s) => (filter.search ? matchesFilter(s, filter) : true));
+      const items: Shipment[] = [];
+      for (let offset = 0; offset < 5000; offset += 500) {
+        const page = (await api.listShipments(toParams(filter, 500, offset))).items;
+        items.push(...page);
+        if (page.length < 500) break;
+      }
       downloadText(`${kind === "reverse" ? "returns" : "orders"}-${todayIST()}.csv`, shipmentsCsv(items));
       toast("good", `Exported ${items.length} rows`);
     } catch (err) {
@@ -125,7 +125,7 @@ export function OrdersPage({ kind = "forward" }: { kind?: Kind }) {
       ) : list.items.length ? (
         <>
           <ShipmentList items={list.items} />
-          {list.items.length >= max && !filter.search && (
+          {list.items.length >= max && (
             <div className="text-center">
               <Button onClick={() => setMax((m) => m + 50)}>Load more</Button>
             </div>

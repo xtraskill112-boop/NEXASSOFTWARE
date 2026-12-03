@@ -358,7 +358,7 @@ export function OrderDetailPage() {
         </Alert>
       )}
       {s.syncError && <Alert tone="warn">Last refresh: {s.syncError}</Alert>}
-      {s.label && s.label.expiresAt.toDate() > new Date() && (
+      {s.label && new Date(s.label.expiresAt) > new Date() && (
         <Alert tone="info">
           Label ready until {fmtDateTime(s.label.expiresAt)} —{" "}
           <a href={s.label.url} target="_blank" rel="noopener noreferrer">

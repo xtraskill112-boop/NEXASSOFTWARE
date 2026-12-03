@@ -1,18 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  collection,
-  doc,
-  limit as limitTo,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-  type QueryConstraint,
-} from "firebase/firestore";
-import { db } from "../firebase";
-import { useAppInfo } from "../auth";
-import type { AppSettings, BulkJob, Kind, SavedAddress, Shipment, StatusGroup } from "../types";
-import { istDayStart, normalizeSearch } from "../lib/format";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, errorMessage, onDataChanged, type ListParams } from "../api";
+import type { AppSettings, Kind, SavedAddress, Shipment, StatusGroup } from "../types";
+
+/**
+ * "Live" data without a paid backend: each hook polls the SF360 API while the page is open
+ * (and visible), refreshes when the tab comes back into focus, and right after any change
+ * made from this app.
+ */
+function usePolling<T>(load: () => Promise<T>, intervalMs: number, deps: unknown[]): { data: T | null; loading: boolean; error: string | null; reload: () => void } {
+  const [state, setState] = useState<{ data: T | null; loading: boolean; error: string | null }>({ data: null, loading: true, error: null });
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const seq = useRef(0);
+
+  const run = useCallback(async () => {
+    const mine = ++seq.current;
+    try {
+      const data = await loadRef.current();
+      if (mine === seq.current) setState({ data, loading: false, error: null });
+    } catch (err) {
+      if (mine === seq.current) setState((s) => ({ ...s, loading: false, error: errorMessage(err) }));
+    }
+  }, []);
+
+  useEffect(() => {
+    setState((s) => ({ ...s, loading: true, error: null }));
+    void run();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void run();
+    }, intervalMs);
+    const onFocus = () => void run();
+    window.addEventListener("focus", onFocus);
+    const off = onDataChanged(() => void run());
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      off();
+      seq.current++;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+
+  return { ...state, reload: run };
+}
 
 export interface ShipmentFilter {
   kind: Kind;
@@ -30,91 +60,36 @@ export interface LiveList<T> {
   error: string | null;
 }
 
-/** Builds the Firestore query for a filter (also used by CSV export). */
-export function shipmentConstraints(env: string, f: ShipmentFilter, max?: number): QueryConstraint[] {
-  const c: QueryConstraint[] = [where("env", "==", env), where("kind", "==", f.kind)];
-  const term = f.search ? normalizeSearch(f.search) : "";
-  if (term) {
-    // Firestore allows one array-contains; status/date filters are applied on the client for searches.
-    c.push(where("searchTokens", "array-contains", term));
-  } else {
-    if (f.groups?.length === 1) c.push(where("statusGroup", "==", f.groups[0]));
-    else if (f.groups && f.groups.length > 1) c.push(where("statusGroup", "in", f.groups.slice(0, 10)));
-    if (f.pickupDate) c.push(where("pickupDate", "==", f.pickupDate));
-    if (f.from) c.push(where("createdAt", ">=", istDayStart(f.from)));
-    if (f.to) c.push(where("createdAt", "<", new Date(istDayStart(f.to).getTime() + 86400_000)));
-  }
-  c.push(orderBy("createdAt", "desc"));
-  if (max) c.push(limitTo(max));
-  return c;
+export function toParams(f: ShipmentFilter, limit: number, offset = 0): ListParams {
+  return {
+    kind: f.kind,
+    groups: f.groups,
+    search: f.search?.trim() || undefined,
+    from: f.from,
+    to: f.to,
+    pickupDate: f.pickupDate,
+    limit,
+    offset,
+  };
 }
 
-/** Client-side part of a filter (needed when a search term is used). */
-export function matchesFilter(s: Shipment, f: ShipmentFilter): boolean {
-  if (f.groups?.length && !f.groups.includes(s.statusGroup)) return false;
-  if (f.pickupDate && s.pickupDate !== f.pickupDate) return false;
-  const created = s.createdAt?.toDate?.();
-  if (f.from && created && created < istDayStart(f.from)) return false;
-  if (f.to && created && created >= new Date(istDayStart(f.to).getTime() + 86400_000)) return false;
-  return true;
-}
-
-/** Live list of shipments for a filter. Updates instantly when a webhook or sync changes a shipment. */
+/** Live list of shipments for a filter (refreshes every 15 s). */
 export function useShipments(f: ShipmentFilter, max = 50): LiveList<Shipment> {
-  const { env } = useAppInfo();
   const key = JSON.stringify(f);
-  const [state, setState] = useState<LiveList<Shipment>>({ items: [], loading: true, error: null });
-  useEffect(() => {
-    setState((s) => ({ ...s, loading: true, error: null }));
-    const q = query(collection(db, "shipments"), ...shipmentConstraints(env, f, max));
-    return onSnapshot(
-      q,
-      (snap) => {
-        const items = snap.docs.map((d) => d.data() as Shipment).filter((s) => (f.search ? matchesFilter(s, f) : true));
-        setState({ items, loading: false, error: null });
-      },
-      (err) => setState({ items: [], loading: false, error: err.message }),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [env, key, max]);
-  return state;
+  const { data, loading, error } = usePolling(async () => (await api.listShipments(toParams(f, max))).items, 15_000, [key, max]);
+  return { items: data ?? [], loading: loading && !data, error };
 }
 
 export function useShipment(awb: string | undefined): { shipment: Shipment | null; loading: boolean; error: string | null } {
-  const [state, setState] = useState<{ shipment: Shipment | null; loading: boolean; error: string | null }>({ shipment: null, loading: true, error: null });
-  useEffect(() => {
-    if (!awb) return;
-    return onSnapshot(
-      doc(db, "shipments", awb),
-      (snap) => setState({ shipment: snap.exists() ? (snap.data() as Shipment) : null, loading: false, error: null }),
-      (err) => setState({ shipment: null, loading: false, error: err.message }),
-    );
-  }, [awb]);
-  return state;
+  const { data, loading, error } = usePolling(async () => (awb ? (await api.getShipment({ awb })).shipment : null), 10_000, [awb]);
+  return { shipment: data ?? null, loading: loading && data === null, error };
 }
 
 export type Stats = Record<string, number>;
 
-/** Sums the sharded counters written by Cloud Functions. */
 export function useStats(): { stats: Stats; loading: boolean } {
-  const { env } = useAppInfo();
-  const [state, setState] = useState<{ stats: Stats; loading: boolean }>({ stats: {}, loading: true });
-  useEffect(() => {
-    return onSnapshot(
-      collection(db, "stats", env, "shards"),
-      (snap) => {
-        const totals: Stats = {};
-        for (const d of snap.docs) {
-          for (const [k, v] of Object.entries(d.data())) {
-            if (typeof v === "number") totals[k] = Math.round(((totals[k] ?? 0) + v) * 100) / 100;
-          }
-        }
-        setState({ stats: totals, loading: false });
-      },
-      () => setState({ stats: {}, loading: false }),
-    );
-  }, [env]);
-  return state;
+  const { data, loading } = usePolling(() => api.stats({}), 20_000, []);
+  return { stats: data ?? {}, loading: loading && !data };
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -128,61 +103,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export function useSettings(): { settings: AppSettings; loading: boolean } {
-  const [state, setState] = useState<{ settings: AppSettings; loading: boolean }>({ settings: DEFAULT_SETTINGS, loading: true });
-  useEffect(
-    () =>
-      onSnapshot(
-        doc(db, "settings", "app"),
-        (snap) => setState({ settings: { ...DEFAULT_SETTINGS, ...(snap.data() ?? {}) } as AppSettings, loading: false }),
-        () => setState({ settings: DEFAULT_SETTINGS, loading: false }),
-      ),
-    [],
-  );
-  return state;
+  const { data, loading } = usePolling(() => api.getSettings({}), 120_000, []);
+  return { settings: { ...DEFAULT_SETTINGS, ...(data ?? {}) }, loading: loading && !data };
 }
 
 export function useAddresses(): LiveList<SavedAddress> {
-  const [state, setState] = useState<LiveList<SavedAddress>>({ items: [], loading: true, error: null });
-  useEffect(
-    () =>
-      onSnapshot(
-        query(collection(db, "addresses"), orderBy("label")),
-        (snap) => setState({ items: snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavedAddress, "id">) })), loading: false, error: null }),
-        (err) => setState({ items: [], loading: false, error: err.message }),
-      ),
-    [],
-  );
-  return state;
+  const { data, loading, error } = usePolling(async () => (await api.listAddresses({})).items, 120_000, []);
+  return { items: data ?? [], loading: loading && !data, error };
 }
 
-export function useBulkJob(jobId: string | null): BulkJob | null {
-  const [job, setJob] = useState<BulkJob | null>(null);
-  useEffect(() => {
-    if (!jobId) return setJob(null);
-    return onSnapshot(doc(db, "bulkJobs", jobId), (snap) => setJob(snap.exists() ? (snap.data() as BulkJob) : null));
-  }, [jobId]);
-  return job;
-}
-
-export function useRecentWebhooks(max = 5) {
-  const { env } = useAppInfo();
-  const [items, setItems] = useState<{ id: string; awb: string | null; statusId: string | null; matched: boolean; receivedAt: Date | null }[]>([]);
-  useEffect(
-    () =>
-      onSnapshot(
-        query(collection(db, "webhookEvents"), where("env", "==", env), orderBy("receivedAt", "desc"), limitTo(max)),
-        (snap) =>
-          setItems(
-            snap.docs.map((d) => {
-              const v = d.data();
-              return { id: d.id, awb: v.awb ?? null, statusId: v.statusId ?? null, matched: Boolean(v.matched), receivedAt: v.receivedAt?.toDate?.() ?? null };
-            }),
-          ),
-        () => setItems([]),
-      ),
-    [env, max],
-  );
-  return items;
+export function useRecentWebhooks() {
+  const { data } = usePolling(async () => (await api.webhookLog({})).items, 30_000, []);
+  return data ?? [];
 }
 
 export function useAddressMap(addresses: SavedAddress[]) {

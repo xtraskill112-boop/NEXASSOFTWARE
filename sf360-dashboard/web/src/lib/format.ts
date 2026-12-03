@@ -1,5 +1,3 @@
-import type { Timestamp } from "firebase/firestore";
-
 const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 const inrExact = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 const num = new Intl.NumberFormat("en-IN");
@@ -17,21 +15,18 @@ const dateTime = new Intl.DateTimeFormat("en-IN", {
 });
 const dateOnly = new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 
-export function toDate(v: Timestamp | Date | string | null | undefined): Date | null {
+export function toDate(v: Date | string | null | undefined): Date | null {
   if (!v) return null;
   if (v instanceof Date) return v;
-  if (typeof v === "string") {
-    const d = new Date(v);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  return v.toDate();
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
-export const fmtDateTime = (v: Timestamp | Date | string | null | undefined) => {
+export const fmtDateTime = (v: Date | string | null | undefined) => {
   const d = toDate(v);
   return d ? dateTime.format(d) : "—";
 };
-export const fmtDate = (v: Timestamp | Date | string | null | undefined) => {
+export const fmtDate = (v: Date | string | null | undefined) => {
   const d = toDate(v);
   return d ? dateOnly.format(d) : "—";
 };
@@ -46,7 +41,7 @@ export function istDayStart(day: string): Date {
   return new Date(`${day}T00:00:00+05:30`);
 }
 
-export function relative(v: Timestamp | Date | string | null | undefined): string {
+export function relative(v: Date | string | null | undefined): string {
   const d = toDate(v);
   if (!d) return "—";
   const mins = Math.round((Date.now() - d.getTime()) / 60000);
@@ -57,7 +52,7 @@ export function relative(v: Timestamp | Date | string | null | undefined): strin
   return fmtDate(d);
 }
 
-/** Same normalisation as functions/src/model.ts normalizeSearch. */
+/** Normalises a search box value (phone numbers → last 10 digits). */
 export function normalizeSearch(term: string): string {
   const t = term.trim().toLowerCase();
   const digits = t.replace(/\D/g, "");
