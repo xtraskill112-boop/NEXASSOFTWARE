@@ -101,13 +101,17 @@ jobs:
 
       - name: Blaze plan check
         run: |
-          gcloud services enable cloudbilling.googleapis.com --project "$PROJECT_ID" >/dev/null
-          BILLING="$(gcloud billing projects describe "$PROJECT_ID" --format='value(billingEnabled)' 2>/dev/null || true)"
-          if [ "$BILLING" != "True" ]; then
+          gcloud services enable cloudbilling.googleapis.com --project "$PROJECT_ID" >/dev/null || true
+          if ! BILLING="$(gcloud billing projects describe "$PROJECT_ID" --format='value(billingEnabled)' 2>&1)"; then
+            # Could not read it (permissions): carry on — the deploy itself stops with a clear message if Blaze is off.
+            echo "::warning::Could not read the billing status: $BILLING"
+          elif [ "$BILLING" != "True" ]; then
+            echo "billingEnabled=$BILLING"
             echo "::error::Project $PROJECT_ID is on the free Spark plan. Cloud Functions need Blaze: https://console.firebase.google.com/project/$PROJECT_ID/usage/details → Modify plan → Blaze. Then run this workflow again."
             exit 1
+          else
+            echo "Blaze plan is on."
           fi
-          echo "Blaze plan is on."
 
       - uses: actions/setup-node@v4
         with:
