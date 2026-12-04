@@ -1,5 +1,5 @@
 import { initializeApp, type FirebaseApp, type FirebaseOptions } from "firebase/app";
-import { browserLocalPersistence, connectAuthEmulator, getAuth, setPersistence, type Auth } from "firebase/auth";
+import { browserLocalPersistence, connectAuthEmulator, initializeAuth, type Auth } from "firebase/auth";
 
 /**
  * Firebase is only used for login (Authentication, free Spark plan) and hosting the site.
@@ -31,10 +31,10 @@ export async function initFirebase(): Promise<void> {
   if (!import.meta.env.VITE_API_BASE) throw new Error("VITE_API_BASE (the SF360 API address) is not set in this build.");
   const config = await loadConfig();
   app = initializeApp(config);
-  auth = getAuth(app);
+  // E-mail/password only: no popup/redirect helper, so Google's extra iframe script is never loaded.
+  auth = initializeAuth(app, { persistence: browserLocalPersistence });
   // Only for local end-to-end tests (e2e/run.sh); never set for a real deploy. Must run before any auth call.
   if (import.meta.env.VITE_USE_EMULATORS === "true") {
     connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
   }
-  await setPersistence(auth, browserLocalPersistence);
 }
