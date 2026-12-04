@@ -1,8 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { onIdTokenChanged, signOut, type User } from "firebase/auth";
-import { FirebaseError } from "firebase/app";
 import { auth } from "./firebase";
-import { api } from "./api";
+import { ApiCallError, api } from "./api";
 import type { AppInfo } from "./types";
 
 type State =
@@ -28,13 +27,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!user) return setState({ phase: "signed-out" });
     if (!user.emailVerified) return setState({ phase: "unverified", user });
     try {
-      // The server checks the allow-list; Firestore rules check it again for every read.
+      // The SF360 API checks the token, the allow-list and the verified e-mail on every call.
       const info = await api.appInfo({});
       setState({ phase: "ready", user, info });
     } catch (err) {
-      if (err instanceof FirebaseError && err.code === "functions/permission-denied") {
+      if (err instanceof ApiCallError && err.code === "permission-denied") {
         setState({ phase: "denied", user, message: err.message });
-      } else if (err instanceof FirebaseError && err.code === "functions/failed-precondition") {
+      } else if (err instanceof ApiCallError && err.code === "failed-precondition" && /verify/i.test(err.message)) {
         setState({ phase: "unverified", user });
       } else {
         setState({ phase: "error", user, message: err instanceof Error ? err.message : String(err) });

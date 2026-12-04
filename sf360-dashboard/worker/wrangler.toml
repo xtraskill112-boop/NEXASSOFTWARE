@@ -1,0 +1,23 @@
+# SF360 API — Cloudflare Workers free plan. The deploy workflow fills in database_id and secrets.
+name = "sf360-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[triggers]
+# Backup tracking sync every 2 hours (UTC minute 17 to avoid the top-of-hour rush).
+crons = ["17 */2 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sf360"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+SHADOWFAX_ENV = "staging"
+FIREBASE_PROJECT_ID = "naamdevseets"
+ALLOWED_ORIGINS = "https://naamdevseets-sf360.web.app,https://naamdevseets-sf360.firebaseapp.com"
+
+[observability]
+enabled = true

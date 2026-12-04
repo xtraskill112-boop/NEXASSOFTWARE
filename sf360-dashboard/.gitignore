@@ -34,3 +34,9 @@ service-account*.json
 # End-to-end test output
 web/dist-e2e/
 e2e/node_modules/
+
+# Local Worker settings and test state
+worker/.dev.vars
+worker/.wrangler/
+e2e/.state/
+worker/wrangler.deploy.toml

@@ -14,10 +14,10 @@ the newer developer portal wins and the difference is noted.
 
 | Feature | Method + path | Code |
 |---|---|---|
-| Serviceability (per leg, per service) | `GET /v1/clients/serviceability/?service=&pincodes=` | `functions/src/shadowfax/serviceability.ts` |
+| Serviceability (per leg, per service) | `GET /v1/clients/serviceability/?service=&pincodes=` | `worker/src/shadowfax/serviceability.ts` |
 | Book forward order | `POST /v3/clients/orders/` | `shadowfax/forward.ts` `createForwardOrder` |
 | Track forward (single) | `GET /v4/clients/orders/{awb}/track/` | `trackForward` |
-| Track forward (≤ 50) | `POST /v4/clients/bulk_track/` | `bulkTrackForward` (2-hour sync) |
+| Track forward (≤ 50) | `POST /v4/clients/bulk_track/` | `bulkTrackForward` (2-hourly cron sync) |
 | Update / NDR (reopen_ndr, rts, rto) | `POST /v3/clients/order_update/` | `updateOrder` |
 | Cancel forward | `POST /v3/clients/orders/cancel/` | `cancelForwardOrder` |
 | Shipping label (PDF/PRN, valid 2 days, only before pickup) | `POST /client/generate_label/` | `generateLabel` |
@@ -27,7 +27,7 @@ the newer developer portal wins and the difference is noted.
 | Track return (single) | `GET /v4/clients/requests/{awb}` | `trackReverse` |
 | Track returns (≤ 50) | `POST /v4/clients/requests/bulk_query` | `bulkTrackReverse` |
 | Cancel return | `POST /v2/clients/requests/mark_cancel` | `cancelReverseOrder` |
-| Status callbacks | Shadowfax → `POST /api/shadowfax-webhook` (registered in the SFX 360 portal) | `functions/src/webhook.ts` |
+| Status callbacks | Shadowfax → `POST <worker>/api/shadowfax-webhook` (registered in the SFX 360 portal) | `worker/src/webhook.ts` |
 
 ## Behaviour the code relies on
 
